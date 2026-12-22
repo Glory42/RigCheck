@@ -226,11 +226,28 @@ impl List {
     /// Moves the highlight `by` tiles and scrolls its row into view.
     /// Returns the new scroll offset, for the caller to move the grid too.
     pub fn move_selection(&mut self, by: i64, records: &Records) -> f32 {
+        let target = (self.selected as i64).saturating_add(by);
+        self.select(
+            target.clamp(0, self.total.saturating_sub(1) as i64) as usize,
+            records,
+        )
+    }
+
+    /// Highlights the first game and scrolls its row into view.
+    pub fn first(&mut self, records: &Records) -> f32 {
+        self.select(0, records)
+    }
+
+    /// Highlights the last game and scrolls its row into view.
+    pub fn last(&mut self, records: &Records) -> f32 {
+        self.select(self.total.saturating_sub(1), records)
+    }
+
+    fn select(&mut self, index: usize, records: &Records) -> f32 {
         if self.total == 0 {
             return self.scroll;
         }
-        let last = self.total - 1;
-        self.selected = (self.selected as i64 + by).clamp(0, last as i64) as usize;
+        self.selected = index.min(self.total - 1);
         self.keyboard = true;
         let top = (self.selected / self.columns()) as f32 * ROW_HEIGHT;
         if top < self.scroll {

@@ -106,6 +106,7 @@ pub fn view(i18n: &I18n, colors: Colors) -> Element<'static, Message> {
                 text(i18n.t("about-keys-search")),
                 text(i18n.t("about-keys-move")),
                 text(i18n.t("about-keys-back")),
+                text(i18n.t("about-keys-help")),
             ]
             .spacing(6)
             .into()

@@ -19,8 +19,13 @@ pub enum Shortcut {
     Step(i32),
     /// Page Up/Down: move it a screenful of rows.
     Page(i32),
+    /// Home / End: move to the first or last game.
+    Home,
+    End,
     /// Enter: open the highlighted row.
     Open,
+    /// `?`: show the shortcut list.
+    Help,
 }
 
 /// The shortcut for a key no widget used, if it's one.
@@ -33,7 +38,10 @@ pub fn shortcut(key: &Key, modifiers: Modifiers) -> Option<Shortcut> {
         Key::Named(Named::ArrowLeft) => Some(Shortcut::Step(-1)),
         Key::Named(Named::PageDown) => Some(Shortcut::Page(1)),
         Key::Named(Named::PageUp) => Some(Shortcut::Page(-1)),
+        Key::Named(Named::Home) => Some(Shortcut::Home),
+        Key::Named(Named::End) => Some(Shortcut::End),
         Key::Named(Named::Enter) => Some(Shortcut::Open),
+        Key::Character(c) if c.as_str() == "?" && !modifiers.command() => Some(Shortcut::Help),
         Key::Character(c) if modifiers.command() => match c.as_str() {
             "f" => Some(Shortcut::Search),
             tab @ ("1" | "2" | "3" | "4" | "5") => tab.parse().ok().map(Shortcut::Tab),
@@ -77,6 +85,17 @@ mod tests {
             shortcut(&Key::Named(Named::Escape), Modifiers::empty()),
             Some(Shortcut::Back)
         );
+    }
+
+    #[test]
+    fn question_mark_opens_help_and_home_end_jump() {
+        assert_eq!(
+            shortcut(&character("?"), Modifiers::SHIFT),
+            Some(Shortcut::Help)
+        );
+        let named = |key| shortcut(&Key::Named(key), Modifiers::empty());
+        assert_eq!(named(Named::Home), Some(Shortcut::Home));
+        assert_eq!(named(Named::End), Some(Shortcut::End));
     }
 
     #[test]
