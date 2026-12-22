@@ -99,15 +99,23 @@ impl Covers {
         }
     }
 
-    /// `app_id`'s cover as drawn at `now`.
-    pub fn cover_of(&self, app_id: u32, now: Instant) -> Cover<'_> {
+    /// `app_id`'s cover as drawn at `now`, animated while `animate` is on.
+    pub fn cover_of(&self, app_id: u32, now: Instant, animate: bool) -> Cover<'_> {
         if let Some(path) = self.shown.get(&app_id) {
-            let opacity = self.arrived.get(&app_id).map_or(1.0, |at| {
-                motion::fade_in(now.saturating_duration_since(*at))
-            });
+            let opacity = if animate {
+                self.arrived.get(&app_id).map_or(1.0, |at| {
+                    motion::fade_in(now.saturating_duration_since(*at))
+                })
+            } else {
+                1.0
+            };
             Cover::Ready { path, opacity }
         } else if self.loading.contains(&app_id) {
-            let pulse = motion::pulse(now.saturating_duration_since(self.started));
+            let pulse = if animate {
+                motion::pulse(now.saturating_duration_since(self.started))
+            } else {
+                0.0
+            };
             Cover::Loading { pulse }
         } else {
             Cover::Missing
@@ -314,7 +322,7 @@ mod tests {
         covers.save(620, b"jpeg").unwrap();
         assert_eq!(covers.want(620).units(), 0, "already on disk");
         assert!(matches!(
-            covers.cover_of(620, Instant::now()),
+            covers.cover_of(620, Instant::now(), true),
             Cover::Ready { .. }
         ));
     }
@@ -380,16 +388,19 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut covers = covers(&dir);
         let now = Instant::now();
-        assert!(matches!(covers.cover_of(BG3, now), Cover::Missing));
+        assert!(matches!(covers.cover_of(BG3, now, true), Cover::Missing));
         assert!(!covers.animating(now));
 
         let _ = covers.want(BG3);
-        assert!(matches!(covers.cover_of(BG3, now), Cover::Loading { .. }));
+        assert!(matches!(
+            covers.cover_of(BG3, now, true),
+            Cover::Loading { .. }
+        ));
         assert!(covers.animating(now));
 
         covers.fetched(BG3, Ok(b"jpeg".to_vec()), u64::MAX);
         let now = Instant::now();
-        let Cover::Ready { opacity, .. } = covers.cover_of(BG3, now) else {
+        let Cover::Ready { opacity, .. } = covers.cover_of(BG3, now, true) else {
             panic!("arrived");
         };
         assert!(opacity < 1.0, "fading in");
@@ -449,7 +460,7 @@ mod tests {
         covers.fetched(BG3, Err(not_found()), u64::MAX);
 
         assert!(matches!(
-            covers.cover_of(BG3, Instant::now()),
+            covers.cover_of(BG3, Instant::now(), true),
             Cover::Missing
         ));
         assert_eq!(covers.want(BG3).units(), 0);
@@ -467,9 +478,12 @@ mod tests {
 
         covers.fetched(2, Ok(b"0123456789".to_vec()), 10);
 
-        assert!(matches!(covers.cover_of(1, Instant::now()), Cover::Missing));
         assert!(matches!(
-            covers.cover_of(2, Instant::now()),
+            covers.cover_of(1, Instant::now(), true),
+            Cover::Missing
+        ));
+        assert!(matches!(
+            covers.cover_of(2, Instant::now(), true),
             Cover::Ready { .. }
         ));
         assert_eq!(covers.want(1).units(), 1);
@@ -485,7 +499,7 @@ mod tests {
         covers.clear();
 
         assert!(matches!(
-            covers.cover_of(BG3, Instant::now()),
+            covers.cover_of(BG3, Instant::now(), true),
             Cover::Missing
         ));
         assert_eq!(covers.want(BG3).units(), 1);
