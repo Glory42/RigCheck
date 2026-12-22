@@ -13,6 +13,7 @@ mod library;
 mod lookup;
 mod motion;
 mod my_hardware;
+mod notice;
 mod overrides;
 #[cfg(test)]
 mod perf;
@@ -167,6 +168,10 @@ struct App {
     now: std::time::Instant,
     /// A newer rigcheck release's version, if one is out.
     newer_release: Option<String>,
+    /// The last action's confirmation, if one is showing.
+    notice: Option<notice::Notice>,
+    /// Identifies the current notice, so an old timer can't dismiss it.
+    notice_serial: u64,
     /// Sizes for Settings > Storage, refreshed when they can change.
     storage: settings_page::Storage,
     search: String,
@@ -224,6 +229,10 @@ enum Message {
     CopyHardwareReport,
     /// Put this text on the clipboard.
     CopyText(String),
+    /// Close the confirmation bar now.
+    DismissNotice,
+    /// A confirmation bar's timer ran out (ignored if it's an old one).
+    ExpireNotice(u64),
     /// My Rig > What if: hypothetical parts (`None` keeps your own).
     WhatIfGpu(Option<String>),
     WhatIfCpu(Option<String>),
@@ -344,6 +353,8 @@ impl App {
             art,
             storage: settings_page::Storage::default(),
             newer_release: None,
+            notice: None,
+            notice_serial: 0,
             now: std::time::Instant::now(),
             search: String::new(),
             library_order: library::Order::default(),
@@ -676,18 +687,25 @@ impl App {
                 self.download.start(installed, self.db.is_some())
             }
             Message::ClearFetched => {
-                if let Err(error) = self.fetched.clear() {
-                    eprintln!("couldn't clear fetched.db: {error}");
-                }
+                let cleared = match self.fetched.clear() {
+                    Ok(()) => Some(notice::Notice::FetchedCleared),
+                    Err(error) => {
+                        eprintln!("couldn't clear fetched.db: {error}");
+                        None
+                    }
+                };
                 self.lookup = lookup::State::Idle;
                 self.records_changed();
                 self.refresh_storage();
-                Task::none()
+                match cleared {
+                    Some(notice) => self.notify(notice),
+                    None => Task::none(),
+                }
             }
             Message::ClearImages => {
                 self.art.clear();
                 self.refresh_storage();
-                Task::none()
+                self.notify(notice::Notice::ImagesCleared)
             }
             Message::Open(page) => {
                 if let Page::Game(app_id) = page {
@@ -782,11 +800,16 @@ impl App {
             }
             Message::Account(message) => {
                 let answer = matches!(message, account::Message::Owned(_));
+                let removed = matches!(message, account::Message::Remove);
                 let task = self.account.update(message);
                 if answer {
                     self.load_records();
                 }
-                task
+                if removed {
+                    Task::batch([task, self.notify(notice::Notice::KeyRemoved)])
+                } else {
+                    task
+                }
             }
             Message::LibraryOrder(order) => {
                 self.library_order = order;
@@ -872,12 +895,34 @@ impl App {
                 self.whatif.ram_gb = gb;
                 Task::none()
             }
-            Message::CopyText(text) => clipboard::write(text),
-            Message::CopyHardwareReport => match &self.hardware {
-                Some(hardware) => clipboard::write(hardware.report()),
+            Message::CopyText(text) => {
+                Task::batch([clipboard::write(text), self.notify(notice::Notice::Copied)])
+            }
+            Message::CopyHardwareReport => match self.hardware.as_ref().map(Hardware::report) {
+                Some(report) => Task::batch([
+                    clipboard::write(report),
+                    self.notify(notice::Notice::Copied),
+                ]),
                 None => Task::none(),
             },
+            Message::DismissNotice => {
+                self.notice = None;
+                Task::none()
+            }
+            Message::ExpireNotice(serial) => {
+                if serial == self.notice_serial {
+                    self.notice = None;
+                }
+                Task::none()
+            }
         }
+    }
+
+    /// Shows `notice` under the top bar until it's dismissed or times out.
+    fn notify(&mut self, notice: notice::Notice) -> Task<Message> {
+        self.notice = Some(notice);
+        self.notice_serial = self.notice_serial.wrapping_add(1);
+        notice::expire(self.notice_serial)
     }
 
     /// Changes what the Catalog lists and shows it from the top.
@@ -1132,6 +1177,9 @@ impl App {
             ),
         };
         let mut body = column![].spacing(18);
+        if let Some(notice) = self.notice {
+            body = body.push(notice::view(notice, i18n, colors));
+        }
         if let Some(banner) = download::view(self.download.status(), i18n, colors) {
             body = body.push(banner);
         }
@@ -2840,6 +2888,82 @@ mod tests {
         assert_eq!(app.subscription().units(), loading);
         std::thread::sleep(motion::FADE_IN + std::time::Duration::from_millis(50));
         assert_eq!(app.subscription().units(), idle);
+    }
+
+    #[test]
+    fn copying_a_game_report_confirms_it_and_can_be_dismissed() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        let _ = app.update(Message::Open(Page::Game(1091500)));
+
+        click(&mut app, "COPY AS TEXT");
+        assert!(shows(&app, "Copied to clipboard."));
+        click(&mut app, "DISMISS");
+        assert!(!shows(&app, "Copied to clipboard."));
+    }
+
+    #[test]
+    fn copying_the_hardware_report_confirms_it() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        click(&mut app, "MY RIG");
+
+        click(&mut app, "COPY AS TEXT");
+        assert!(shows(&app, "Copied to clipboard."));
+    }
+
+    #[test]
+    fn clearing_fetched_games_and_images_confirms_it() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        click(&mut app, "SETTINGS");
+
+        on_tall_window(&mut app, |ui| {
+            ui.click("CLEAR FETCHED GAMES").unwrap();
+        });
+        assert!(shows(&app, "Cleared fetched games."));
+
+        on_tall_window(&mut app, |ui| {
+            ui.click("CLEAR IMAGES").unwrap();
+        });
+        assert!(shows(&app, "Cleared images."));
+    }
+
+    #[test]
+    fn removing_the_steam_key_confirms_it() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        steam_answers(&mut app, steam_owns());
+        click(&mut app, "SETTINGS");
+
+        on_tall_window(&mut app, |ui| {
+            ui.click("REMOVE KEY").unwrap();
+        });
+        assert!(shows(&app, "Steam key removed."));
+    }
+
+    #[test]
+    fn a_notice_expires_after_its_timer_but_an_old_timer_is_ignored() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        click(&mut app, "MY RIG");
+        click(&mut app, "COPY AS TEXT");
+        let first = app.notice_serial;
+        assert!(shows(&app, "Copied to clipboard."));
+
+        // A second action replaces the notice and starts a newer timer.
+        let _ = app.update(Message::ClearImages);
+        let second = app.notice_serial;
+        assert!(second > first);
+        assert!(shows(&app, "Cleared images."));
+        assert!(!shows(&app, "Copied to clipboard."));
+
+        // The first action's timer must not clear the newer notice.
+        let _ = app.update(Message::ExpireNotice(first));
+        assert!(shows(&app, "Cleared images."));
+
+        let _ = app.update(Message::ExpireNotice(second));
+        assert!(!shows(&app, "Cleared images."));
     }
 
     #[test]
