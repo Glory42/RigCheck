@@ -29,6 +29,9 @@ pub struct Settings {
     /// How big everything is drawn, in percent; `None` for 100.
     #[serde(default)]
     pub ui_scale: Option<u16>,
+    /// Don't animate covers: they appear at once and loading tiles stay still.
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 
 /// The app's color theme, picked under Settings > Appearance.
@@ -141,5 +144,6 @@ mod tests {
         assert_eq!(settings.appearance, Appearance::Ink);
         assert_eq!(settings.gpu_override.as_deref(), Some("GeForce RTX 3060"));
         assert!(!settings.manual_updates);
+        assert!(!settings.reduce_motion);
     }
 }

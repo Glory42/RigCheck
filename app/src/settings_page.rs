@@ -68,6 +68,12 @@ pub fn view(
                 .into()
         }))
         .spacing(8),
+        section(i18n.t("motion-title"), i18n.t("motion-description"), colors),
+        row![
+            motion_option(false, settings.reduce_motion, i18n, colors),
+            motion_option(true, settings.reduce_motion, i18n, colors),
+        ]
+        .spacing(18),
         section(
             i18n.t("account-title"),
             i18n.t("account-description"),
@@ -261,6 +267,29 @@ fn appearance_option(
     )
     .style(colors.button(selected))
     .on_press(Message::AppearanceSelected(appearance))
+    .into()
+}
+
+/// A button for the animated or reduced-motion choice.
+fn motion_option(
+    reduced: bool,
+    current: bool,
+    i18n: &I18n,
+    colors: Colors,
+) -> Element<'static, Message> {
+    let selected = current == reduced;
+    let id = if reduced {
+        "motion-reduced"
+    } else {
+        "motion-animated"
+    };
+    button(
+        column![text(i18n.t(id)).font(BOLD), status(selected, i18n)]
+            .spacing(8)
+            .padding(6),
+    )
+    .style(colors.button(selected))
+    .on_press(Message::SetReduceMotion(reduced))
     .into()
 }
 

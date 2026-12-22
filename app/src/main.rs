@@ -248,6 +248,8 @@ enum Message {
     ImageCacheLimit(u32),
     /// Draw everything at this percent of its size.
     UiScale(u16),
+    /// Stop cover animations and show covers at once.
+    SetReduceMotion(bool),
     CheckForUpdates,
     Redownload,
     ClearFetched,
@@ -588,12 +590,13 @@ impl App {
 
     /// Whether a cover is loading (pulsing) or has just arrived (fading in).
     fn animating(&self) -> bool {
-        self.art.animating(std::time::Instant::now())
+        !self.settings.reduce_motion && self.art.animating(std::time::Instant::now())
     }
 
     /// `app_id`'s cover as drawn this frame.
     fn cover_of(&self, app_id: u32) -> library::Cover<'_> {
-        self.art.cover_of(app_id, self.now)
+        self.art
+            .cover_of(app_id, self.now, !self.settings.reduce_motion)
     }
 
     fn shortcut(&mut self, shortcut: keys::Shortcut) -> Task<Message> {
@@ -694,6 +697,11 @@ impl App {
             }
             Message::UiScale(percent) => {
                 self.settings.ui_scale = (percent != 100).then_some(percent);
+                self.save_settings();
+                Task::none()
+            }
+            Message::SetReduceMotion(reduce) => {
+                self.settings.reduce_motion = reduce;
                 self.save_settings();
                 Task::none()
             }
@@ -2953,6 +2961,37 @@ mod tests {
 
     fn not_found() -> web::Failure {
         web::Failure::Failed("HTTP 404 Not Found".to_owned())
+    }
+
+    #[test]
+    fn reducing_motion_turns_off_cover_animation_and_is_remembered() {
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        let animating = app.subscription().units();
+        click(&mut app, "SETTINGS");
+
+        on_tall_window(&mut app, |ui| {
+            ui.click("REDUCE MOTION").unwrap();
+        });
+
+        let saved =
+            std::fs::read_to_string(Paths::under(dir.path()).config.join("settings.json")).unwrap();
+        assert!(saved.contains("\"reduce_motion\": true"), "{saved}");
+        assert_eq!(
+            app.subscription().units(),
+            animating - 1,
+            "no frames while motion is reduced"
+        );
+
+        // A cover that arrives is simply shown, without fading in.
+        let _ = app.update(Message::CoverFetched(
+            1091500,
+            Ok(test_support::jpeg(1_000)),
+        ));
+        let library::Cover::Ready { opacity, .. } = app.cover_of(1091500) else {
+            panic!("the cover is ready");
+        };
+        assert_eq!(opacity, 1.0);
     }
 
     #[test]
