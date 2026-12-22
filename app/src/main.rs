@@ -22,6 +22,7 @@ mod release;
 mod screenshots;
 mod settings;
 mod settings_page;
+mod shortcuts;
 mod style;
 #[cfg(test)]
 mod test_support;
@@ -172,6 +173,8 @@ struct App {
     notice: Option<notice::Notice>,
     /// Identifies the current notice, so an old timer can't dismiss it.
     notice_serial: u64,
+    /// Whether the `?` keyboard-shortcut sheet is showing.
+    shortcuts_open: bool,
     /// Sizes for Settings > Storage, refreshed when they can change.
     storage: settings_page::Storage,
     search: String,
@@ -233,6 +236,8 @@ enum Message {
     DismissNotice,
     /// A confirmation bar's timer ran out (ignored if it's an old one).
     ExpireNotice(u64),
+    /// Close the `?` shortcut list.
+    CloseShortcuts,
     /// My Rig > What if: hypothetical parts (`None` keeps your own).
     WhatIfGpu(Option<String>),
     WhatIfCpu(Option<String>),
@@ -355,6 +360,7 @@ impl App {
             newer_release: None,
             notice: None,
             notice_serial: 0,
+            shortcuts_open: false,
             now: std::time::Instant::now(),
             search: String::new(),
             library_order: library::Order::default(),
@@ -592,7 +598,17 @@ impl App {
 
     fn shortcut(&mut self, shortcut: keys::Shortcut) -> Task<Message> {
         use keys::Shortcut;
+        if self.shortcuts_open {
+            if matches!(shortcut, Shortcut::Help | Shortcut::Back) {
+                self.shortcuts_open = false;
+            }
+            return Task::none();
+        }
         match (shortcut, self.page) {
+            (Shortcut::Help, _) => {
+                self.shortcuts_open = true;
+                Task::none()
+            }
             (Shortcut::Tab(n), _) => {
                 let tabs = [
                     Page::Library,
@@ -610,30 +626,39 @@ impl App {
             (Shortcut::Search, Page::Catalog) => iced::widget::operation::focus(catalog::SEARCH),
             (Shortcut::Back, Page::Game(_)) => self.update(Message::Open(self.opened_from)),
             (Shortcut::Back, Page::Compare(_, b)) => self.update(Message::Open(Page::Game(b))),
-            (Shortcut::Move(_) | Shortcut::Step(_) | Shortcut::Page(_), Page::Catalog) => {
-                match &self.db {
-                    Some(db) => {
-                        let records = Records::new(db, &self.fetched, now());
-                        let list = &self.catalog_list;
-                        let (columns, rows) = (list.columns() as i64, list.rows_in_view() as i64);
-                        let tiles = match shortcut {
-                            Shortcut::Move(by) => i64::from(by) * columns,
-                            Shortcut::Page(by) => i64::from(by) * rows * columns,
-                            Shortcut::Step(by) => i64::from(by),
-                            _ => 0,
-                        };
-                        let offset = self.catalog_list.move_selection(tiles, &records);
-                        iced::widget::operation::scroll_to(
-                            catalog::LIST,
-                            iced::widget::operation::AbsoluteOffset {
-                                x: None,
-                                y: Some(offset),
-                            },
-                        )
-                    }
-                    None => Task::none(),
+            (
+                Shortcut::Move(_)
+                | Shortcut::Step(_)
+                | Shortcut::Page(_)
+                | Shortcut::Home
+                | Shortcut::End,
+                Page::Catalog,
+            ) => match &self.db {
+                Some(db) => {
+                    let records = Records::new(db, &self.fetched, now());
+                    let list = &self.catalog_list;
+                    let (columns, rows) = (list.columns() as i64, list.rows_in_view() as i64);
+                    let tiles = match shortcut {
+                        Shortcut::Move(by) => i64::from(by) * columns,
+                        Shortcut::Page(by) => i64::from(by) * rows * columns,
+                        Shortcut::Step(by) => i64::from(by),
+                        _ => 0,
+                    };
+                    let offset = match shortcut {
+                        Shortcut::Home => self.catalog_list.first(&records),
+                        Shortcut::End => self.catalog_list.last(&records),
+                        _ => self.catalog_list.move_selection(tiles, &records),
+                    };
+                    iced::widget::operation::scroll_to(
+                        catalog::LIST,
+                        iced::widget::operation::AbsoluteOffset {
+                            x: None,
+                            y: Some(offset),
+                        },
+                    )
                 }
-            }
+                None => Task::none(),
+            },
             (Shortcut::Open, Page::Catalog) => {
                 // Enter right after typing: search what's typed first.
                 if let Some(typed) = self.catalog_list.unsearched().map(str::to_owned) {
@@ -915,6 +940,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::CloseShortcuts => {
+                self.shortcuts_open = false;
+                Task::none()
+            }
         }
     }
 
@@ -1186,14 +1215,15 @@ impl App {
         if let Some(version) = &self.newer_release {
             body = body.push(release::notice(version, i18n, colors));
         }
-        column![
+        let page: Element<'_, Message> = column![
             self.top_bar(colors),
             container(body.push(page))
                 .padding(18)
                 .width(Fill)
                 .height(Fill),
         ]
-        .into()
+        .into();
+        shortcuts::wrap(page, self.shortcuts_open, i18n, colors)
     }
 
     /// Design D's top bar: pixel logo on the left, tabs on the right.
@@ -2473,6 +2503,63 @@ mod tests {
         click(&mut app, "OMORI");
         let _ = app.update(Message::Shortcut(keys::Shortcut::Back));
         assert!(shows(&app, "Search your games"));
+    }
+
+    #[test]
+    fn question_mark_shows_the_shortcuts_overlay_until_escape_or_close() {
+        use iced::keyboard::Key;
+        use iced::keyboard::Modifiers;
+        use iced::keyboard::key::Named;
+
+        let dir = TempDir::new().unwrap();
+        let mut app = library_app(&dir);
+        let help = keys::shortcut(&Key::Character("?".into()), Modifiers::SHIFT)
+            .expect("? opens the shortcuts overlay");
+        let _ = app.update(Message::Shortcut(help));
+
+        assert!(shows(
+            &app,
+            "Ctrl+1 … Ctrl+5: Library, Catalog, My Rig, Settings, About"
+        ));
+        assert!(shows(&app, "CLOSE"));
+
+        let back = keys::shortcut(&Key::Named(Named::Escape), Modifiers::empty())
+            .expect("Esc closes the overlay");
+        let _ = app.update(Message::Shortcut(back));
+        assert!(!shows(&app, "CLOSE"));
+
+        let _ = app.update(Message::Shortcut(help));
+        click(&mut app, "CLOSE");
+        assert!(!shows(&app, "CLOSE"));
+    }
+
+    #[test]
+    fn home_and_end_move_the_catalog_highlight_to_its_ends() {
+        use iced::keyboard::Key;
+        use iced::keyboard::Modifiers;
+        use iced::keyboard::key::Named;
+
+        let dir = TempDir::new().unwrap();
+        let mut app = catalog_app(&dir);
+        let _ = app.update(Message::CatalogScrolled {
+            offset: 0.0,
+            height: catalog::ROW_HEIGHT,
+            width: ONE_COLUMN,
+        });
+        let key = |named| {
+            keys::shortcut(&Key::Named(named), Modifiers::empty()).expect("a catalog shortcut")
+        };
+
+        // `catalog_app`: Cyberpunk 2077 (popularity 3000) is first;
+        // Terraria is last, by name among the zero-popularity seed games.
+        let _ = app.update(Message::Shortcut(key(Named::End)));
+        let _ = app.update(Message::Shortcut(key(Named::Enter)));
+        assert_eq!(app.page, Page::Game(105600));
+
+        let _ = app.update(Message::Shortcut(key(Named::Escape)));
+        let _ = app.update(Message::Shortcut(key(Named::Home)));
+        let _ = app.update(Message::Shortcut(key(Named::Enter)));
+        assert_eq!(app.page, Page::Game(1091500));
     }
 
     #[test]
